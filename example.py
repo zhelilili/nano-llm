@@ -24,6 +24,9 @@ def main():
     # print(llm.tokenizer.decode(sequence.completion_token_ids, skip_special_tokens=True))
 
     #逐token打印
+    """
+    DecodeStream 每次只交出新解码的文本。如果一个字符被拆进多个 token，它会等字符完整再输出。end="" 让文本连续显示，flush=True 让终端立即刷新
+    """
     sequence = llm.create_sequence(prompt, max_tokens=8)
     tokenizer = llm.tokenizer.backend_tokenizer
     decoder = DecodeStream(skip_special_tokens=True)
