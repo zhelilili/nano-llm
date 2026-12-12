@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -5,7 +6,7 @@ from transformers import AutoConfig, AutoTokenizer, Qwen3Config
 
 from nanovllm.models.qwen3 import Qwen3ForCausalLM
 from nanovllm.utils.loader import load_model
-from dataclass import dataclass
+
 
 @dataclass
 class Sequence:
@@ -34,11 +35,26 @@ class Sequence:
         
 class LLM:
 
+    def __init__(self, model: str | Path, device: str | torch.device = "cuda"):
+        model_path = Path(model).expanduser()
+        if not model_path.is_dir():
+            raise FileNotFoundError(f"Model directory does not exist: {model_path}")
+
+        self.config = AutoConfig.from_pretrained(model_path)
+        if not isinstance(self.config, Qwen3Config):
+            raise ValueError("Expected a local Qwen3 model.")
+        self.device = torch.device(device)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
+
+        with torch.device(self.device):
+            self.model = Qwen3ForCausalLM(self.config).eval()
+        load_model(self.model, model_path)
+
     def create_sequence(self, prompt: str | list[int], max_tokens: int = 32) -> Sequence:
         if max_tokens < 0:
             raise ValueError("max_tokens must be non-negative.")
-        if isinstance(promot, str):
-            token_ids = self.tokenizer.encode(prompt, add_special_token=False)
+        if isinstance(prompt, str):
+            token_ids = self.tokenizer.encode(prompt, add_special_tokens=False)
         else:
             token_ids = list(prompt)
         if not token_ids:
@@ -51,9 +67,16 @@ class LLM:
         
         remaining_context = self.config.max_position_embeddings - len(token_ids)
         if remaining_context < 0:
-           raise ValueError("The prompt exceeds the model's context length.")
+            raise ValueError("The prompt exceeds the model's context length.")
 
-    @torch.inference_model()
+        return Sequence(
+            token_ids=token_ids,
+            num_prompt_tokens=len(token_ids),
+            max_tokens=min(max_tokens, remaining_context),
+            eos_token_id=self.tokenizer.eos_token_id,
+        )
+
+    @torch.inference_mode()
     def step(self, sequence: Sequence) -> int | None:
         """"""
 
