@@ -118,7 +118,7 @@ class LLM:
         
         sequence.kv_cache = kv_cache # 把缓存保存到 Sequence
         # 已缓存的位置截止到本轮的输入，刚追加的 token 会在下一轮写入。
-        sequence.num_cache_tokens =cache_end # 更新缓存大小
+        sequence.num_cached_tokens = cache_end # 更新缓存大小
         return next_token
 
     def generate(

@@ -12,7 +12,7 @@ class Attention(nn.Module):
         cache_start: int = 0,
     ) -> torch.Tensor:
         """Apply attention to [tokens, heads, head_dim] tensors."""
-        if cache_start and (kv_cache is None or query.size(0)):
+        if cache_start and (kv_cache is None or query.size(0) != 1):
             raise ValueError("Cached decode requires one query token and a KV cache.")
 
         if kv_cache is not None:
