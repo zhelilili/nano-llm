@@ -25,7 +25,7 @@ class Sequence:
     eos_token_id: int | None
     # field,没被赋值时指定默认值，不通过构造函数传入，不可被打印，也不参与比较
     kv_cache: torch.Tensor | None = field(default=None, init=False, repr=False, compare=False)
-    num_cache_tokens: int = field(default=0, init=False, compare=False)
+    num_cached_tokens: int = field(default=0, init=False, compare=False)
 
     @property
     def completion_token_ids(self) -> list[int]:
@@ -101,9 +101,9 @@ class LLM:
             head_dim = self.config.head_dim or ( # 每个注意力头的维度
                 self.config.hidden_size // self.config.num_attention_heads
             )
-            capacity = sequence.num_prompt_token + sequence.max_tokens # 要预留多少个 token 位置
+            capacity = sequence.num_prompt_tokens + sequence.max_tokens # 要预留多少个 token 位置
             cache_shape = (
-                self.config.num_hidden_layer,
+                self.config.num_hidden_layers,
                 2,
                 capacity,
                 self.config.num_key_value_heads,
@@ -118,7 +118,7 @@ class LLM:
         
         sequence.kv_cache = kv_cache # 把缓存保存到 Sequence
         # 已缓存的位置截止到本轮的输入，刚追加的 token 会在下一轮写入。
-        sequen.num_cache_tokens =cache_end # 更新缓存大小
+        sequence.num_cache_tokens =cache_end # 更新缓存大小
         return next_token
 
     def generate(

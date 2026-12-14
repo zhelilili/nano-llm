@@ -84,7 +84,7 @@ class Qwen3DecoderLayer(nn.Module):
         cache_start: int = 0,
     ) -> torch.Tensor:
         attention_input = self.input_layernorm(hidden_states)
-        attention_output = self.self_attm(
+        attention_output = self.self_attn(
             positions, attention_input, kv_cache=kv_cache, cache_start=cache_start
         )
         # hidden_states = hidden_states + self.self_attn(positions, attention_input)
@@ -142,7 +142,7 @@ class Qwen3ForCausalLM(nn.Module):
         kv_cache: torch.Tensor | None=None, 
         cache_start: int = 0
     ) -> torch.Tensor:
-        return self.model(input_ids, positions, kv_cache=layer_cache, cache_start=cache_start)
+        return self.model(input_ids, positions, kv_cache=kv_cache, cache_start=cache_start)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.lm_head(hidden_states)

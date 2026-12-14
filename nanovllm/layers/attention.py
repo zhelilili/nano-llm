@@ -18,7 +18,7 @@ class Attention(nn.Module):
         if kv_cache is not None:
             key_cache, value_cache = kv_cache.unbind(dim=0) # kv_cache[2, 容量, KV 头数, 每头维度],等价于key_cache = kv_cache[0]..
             cache_end = cache_start + key.size(0) # 已经缓存的token数 + key 是本轮刚算出来的 K，形状是 [本轮 token 数, KV 头数, 每头维度]
-            if not 0 <= cache_start < cache_end <= key.cache.size(0):
+            if not 0 <= cache_start < cache_end <= key_cache.size(0):
                 raise ValueError("K/V write exceeds the cache capacity.")
 
             key_cache[cache_start:cache_end].copy_(key) # copy_是原地写入key到kvcache中
@@ -39,6 +39,6 @@ class Attention(nn.Module):
         Prefill 用 is_causal=True，让 prompt 中的每个 token 只看到自己和前面的 token
         Decode 的单个 query 可以看完整段有效缓存，所以用 is_causal=False
         """
-        output = F.scaled_dot_product_attention(query, key, value, is_cacusal=cache_start==0)# 用 Q 和 K 算匹配权重，再按权重汇总 V
+        output = F.scaled_dot_product_attention(query, key, value, is_causal=cache_start==0)# 用 Q 和 K 算匹配权重，再按权重汇总 V
         return output.squeeze(0).transpose(0, 1)
 

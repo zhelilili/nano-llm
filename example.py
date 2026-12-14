@@ -16,6 +16,7 @@ def main():
         enable_thinking=False,
     )
     
+    sequence = llm.create_sequence(prompt, max_tokens=8)
     while not sequence.is_finished: # 只要这条请求还没结束，就再生成一个 token
         cached_before = sequence.num_cached_tokens
         phase = "prefill" if cached_before == 0 else "decode"
