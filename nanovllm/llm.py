@@ -16,6 +16,8 @@ class Sequence:
     max_tokens：最多能新生成多少个 token。create_sequence() 取用户指定的上限与模型剩余上下文长度的较小值。
     eos_token_id：从 tokenizer 取来的结束符 ID。模型生成这个 ID 时，请求结束。值为 None 时，结束条件由生成长度决定。
 
+    num_cached_tokens: 已经写入 KV cache 的 token 数
+
     保存单个请求的token历史、结束条件和KV Cache
     """
 
@@ -90,7 +92,7 @@ class LLM:
 
         cache_start = sequence.num_cached_tokens
         cache_end = len(sequence.token_ids)
-        #
+        # 首轮取整个 prompt，随后只取上轮新生成的一个 token。
         input_ids = torch.tensor(
             sequence.token_ids[cache_start:cache_end], dtype=torch.long, device=self.device
         ) 
@@ -101,7 +103,7 @@ class LLM:
             head_dim = self.config.head_dim or ( # 每个注意力头的维度
                 self.config.hidden_size // self.config.num_attention_heads
             )
-            capacity = sequence.num_prompt_tokens + sequence.max_tokens # 要预留多少个 token 位置
+            capacity = sequence.num_prompt_tokens + sequence.max_tokens # 要预留多少个 token 位置。预留的槽位数
             cache_shape = (
                 self.config.num_hidden_layers,
                 2,
