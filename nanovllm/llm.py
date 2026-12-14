@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
@@ -15,12 +15,17 @@ class Sequence:
     num_prompt_tokens：初始 prompt 的长度，创建后保持固定。它也是分界线，前面是原始输入，从这个下标开始是生成结果。
     max_tokens：最多能新生成多少个 token。create_sequence() 取用户指定的上限与模型剩余上下文长度的较小值。
     eos_token_id：从 tokenizer 取来的结束符 ID。模型生成这个 ID 时，请求结束。值为 None 时，结束条件由生成长度决定。
+
+    保存单个请求的token历史、结束条件和KV Cache
     """
 
     token_ids: list[int]
     num_prompt_tokens: int
     max_tokens: int
     eos_token_id: int | None
+    # field,没被赋值时指定默认值，不通过构造函数传入，不可被打印，也不参与比较
+    kv_cache: torch.Tensor | None = field(default=None, init=False, repr=False, compare=False)
+    num_cache_tokens: int = field(default=0, init=False, compare=False)
 
     @property
     def completion_token_ids(self) -> list[int]:
@@ -78,17 +83,42 @@ class LLM:
 
     @torch.inference_mode()
     def step(self, sequence: Sequence) -> int | None:
-        """"""
+        """处理尚未缓存的token,再生成一个新token"""
 
         if sequence.is_finished:
             return None
 
-        input_ids = torch.tensor(sequence.token_ids, dtype=torch.long, device=self.device)
-        positions = torch.arange(input_ids.numel(), device=self.device)
-        hidden_states = self.model(input_ids, positions)
+        cache_start = sequence.num_cached_tokens
+        cache_end = len(sequence.token_ids)
+        #
+        input_ids = torch.tensor(
+            sequence.token_ids[cache_start:cache_end], dtype=torch.long, device=self.device
+        ) 
+        positions = torch.arange(cache_start, cache_end, device=self.device)
+
+        kv_cache = sequence.kv_cache
+        if kv_cache is None: # prefill阶段
+            head_dim = self.config.head_dim or ( # 每个注意力头的维度
+                self.config.hidden_size // self.config.num_attention_heads
+            )
+            capacity = sequence.num_prompt_token + sequence.max_tokens # 要预留多少个 token 位置
+            cache_shape = (
+                self.config.num_hidden_layer,
+                2,
+                capacity,
+                self.config.num_key_value_heads,
+                head_dim,
+            )# [28 层, 2, 8 个位置, 8 个 KV 头, 128] new_empty在显存中分配块
+            kv_cache =self.model.lm_head.weight.new_empty(cache_shape) # 按模型权重的设备和 dtype 分配一块未初始化的张量(形状是cache_shape)
+
+        hidden_states = self.model(input_ids, positions, kv_cache=kv_cache, cache_start=cache_start)
         logits = self.model.compute_logits(hidden_states[-1])
         next_token = logits.argmax().item()
         sequence.token_ids.append(next_token)
+        
+        sequence.kv_cache = kv_cache # 把缓存保存到 Sequence
+        # 已缓存的位置截止到本轮的输入，刚追加的 token 会在下一轮写入。
+        sequen.num_cache_tokens =cache_end # 更新缓存大小
         return next_token
 
     def generate(

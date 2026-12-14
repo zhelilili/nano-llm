@@ -34,7 +34,14 @@ class Qwen3Attention(nn.Module):
         self.rotary_emb = RotaryEmbedding(self.head_dim, rope_theta)
         self.attn = Attention()
 
-    def forward(self, positions: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, 
+        positions: torch.Tensor, 
+        hidden_states: torch.Tensor,
+        *,
+        kv_cache: torch.Tensor | None = None,
+        cache_start: int = 0,
+        ) -> torch.Tensor:
         query = self.q_proj(hidden_states).view(-1, self.num_heads, self.head_dim)
         key = self.k_proj(hidden_states).view(-1, self.num_kv_heads, self.head_dim)
         value = self.v_proj(hidden_states).view(-1, self.num_kv_heads, self.head_dim)
@@ -42,7 +49,7 @@ class Qwen3Attention(nn.Module):
         query = self.q_norm(query)
         key = self.k_norm(key)
         query, key = self.rotary_emb(positions, query, key)
-        output = self.attn(query, key, value)
+        output = self.attn(query, key, value, kv_cache=kv_cache, cache_start=cache_start)
         return self.o_proj(output.flatten(1))
 
 
@@ -68,9 +75,20 @@ class Qwen3DecoderLayer(nn.Module):
         self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-    def forward(self, positions: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, 
+        positions: torch.Tensor, 
+        hidden_states: torch.Tensor, 
+        *, 
+        kv_cache: torch.Tensor | None=None, 
+        cache_start: int = 0,
+    ) -> torch.Tensor:
         attention_input = self.input_layernorm(hidden_states)
-        hidden_states = hidden_states + self.self_attn(positions, attention_input)
+        attention_output = self.self_attm(
+            positions, attention_input, kv_cache=kv_cache, cache_start=cache_start
+        )
+        # hidden_states = hidden_states + self.self_attn(positions, attention_input)
+        hidden_states = hidden_states + attention_output
         mlp_input = self.post_attention_layernorm(hidden_states)
         return hidden_states + self.mlp(mlp_input)
 
@@ -83,10 +101,24 @@ class Qwen3Model(nn.Module):
         self.layers = nn.ModuleList(Qwen3DecoderLayer(config) for _ in range(config.num_hidden_layers))
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, 
+        input_ids: torch.Tensor, 
+        positions: torch.Tensor, 
+        *, 
+        kv_cache: torch.Tensor | None=None, 
+        cache_start: int = 0
+    ) -> torch.Tensor:
         hidden_states = self.embed_tokens(input_ids)
-        for layer in self.layers:
-            hidden_states = layer(positions, hidden_states)
+        for layer_index, layer in enumerate(self.layers):
+            """
+            kv_cache       [28 层, 2, token 容量, 8 个 KV 头, 128]
+            kv_cache[0]           [2, token 容量, 8 个 KV 头, 128]
+            """
+            layer_cache = kv_cache[layer_index] if kv_cache is not None else None # 取出当前 Transformer 层自己的 K/V 缓存。
+            hidden_states = layer(
+                positions, hidden_states, kv_cache=layer_cache, cache_start=cache_start
+            )
         return self.norm(hidden_states)
 
 
@@ -102,8 +134,15 @@ class Qwen3ForCausalLM(nn.Module):
         if config.tie_word_embeddings:
             self.lm_head.weight = self.model.embed_tokens.weight
 
-    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
-        return self.model(input_ids, positions)
+    def forward(
+        self, 
+        input_ids: torch.Tensor, 
+        positions: torch.Tensor, 
+        *, 
+        kv_cache: torch.Tensor | None=None, 
+        cache_start: int = 0
+    ) -> torch.Tensor:
+        return self.model(input_ids, positions, kv_cache=layer_cache, cache_start=cache_start)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.lm_head(hidden_states)

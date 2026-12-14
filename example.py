@@ -15,33 +15,18 @@ def main():
         add_generation_prompt=True,
         enable_thinking=False,
     )
-
-    # sequence = llm.create_sequence(prompt, max_tokens=8)
-    # while not sequence.is_finished:
-    #     token_id = llm.step(sequence)
-    #     print(f"token_id={token_id}")
-
-    # print(llm.tokenizer.decode(sequence.completion_token_ids, skip_special_tokens=True))
-
-    #逐token打印
-    """
-    DecodeStream 每次只交出新解码的文本。如果一个字符被拆进多个 token，它会等字符完整再输出。end="" 让文本连续显示，flush=True 让终端立即刷新
-    """
-    sequence = llm.create_sequence(prompt, max_tokens=8)
-    tokenizer = llm.tokenizer.backend_tokenizer
-    decoder = DecodeStream(skip_special_tokens=True)
-
-    while True:
+    
+    while not sequence.is_finished: # 只要这条请求还没结束，就再生成一个 token
+        cached_before = sequence.num_cached_tokens
+        phase = "prefill" if cached_before == 0 else "decode"
         token_id = llm.step(sequence)
-        if token_id is None:
-            break
+        input_tokens = sequence.num_cached_tokens - cached_before
+        print(
+            f"{phase} input_tokens={input_tokens} "
+            f"cached_tokens={sequence.num_cached_tokens} token_id={token_id}"
+        )
 
-        chunk = decoder.step(tokenizer, token_id)
-        if chunk:
-            print(chunk, end="", flush=True)
-
-    print()
-
-
+    print(llm.tokenizer.decode(sequence.completion_token_ids, skip_special_tokens=True))
+    
 if __name__ == "__main__":
     main()
