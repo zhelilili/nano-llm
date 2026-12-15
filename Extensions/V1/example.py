@@ -1,0 +1,34 @@
+import argparse
+
+from .llm import LLM
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", default="cuda")
+    args = parser.parse_args()
+
+    llm = LLM("~/huggingface/Qwen3-0.6B", device=args.device)
+    prompt = llm.tokenizer.apply_chat_template(
+        [{"role": "user", "content": "法国的首都是哪里？先回答城市名称，再介绍这个城市。"}],
+        tokenize=False,
+        add_generation_prompt=True,
+        enable_thinking=False,
+    )
+
+    sequence = llm.create_sequence(prompt, max_tokens=8)
+    while not sequence.is_finished:
+        cached_before = sequence.num_cached_tokens
+        phase = "prefill" if cached_before == 0 else "decode"
+        token_id = llm.step(sequence)
+        input_tokens = sequence.num_cached_tokens - cached_before
+        print(
+            f"{phase} input_tokens={input_tokens} "
+            f"cached_tokens={sequence.num_cached_tokens} token_id={token_id}"
+        )
+
+    print(llm.tokenizer.decode(sequence.completion_token_ids, skip_special_tokens=True))
+
+
+if __name__ == "__main__":
+    main()
