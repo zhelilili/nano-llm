@@ -154,7 +154,7 @@ class LLM:
             sequence.token_ids.append(token_id)
         return next_tokens
 
-    # 把传入的那条请求推进一步，生成并追加一个 token。如果请求已经结束，就返回 None
+    # 把传入的那条请求（传入的是单请求）推进一步，生成并追加一个 token。如果请求已经结束，就返回 None
     @torch.inference_mode()
     def step(self, sequence: Sequence) -> int | None:
         if sequence.is_finished:
