@@ -7,6 +7,7 @@ from transformers import AutoConfig, AutoTokenizer, Qwen3Config
 from nanovllm.models.qwen3 import Qwen3ForCausalLM
 from nanovllm.utils.loader import load_model
 
+from nanovllm.layers.attention import Batch
 
 @dataclass
 class Sequence:
@@ -15,8 +16,6 @@ class Sequence:
     num_prompt_tokens：初始 prompt 的长度，创建后保持固定。它也是分界线，前面是原始输入，从这个下标开始是生成结果。
     max_tokens：最多能新生成多少个 token。create_sequence() 取用户指定的上限与模型剩余上下文长度的较小值。
     eos_token_id：从 tokenizer 取来的结束符 ID。模型生成这个 ID 时，请求结束。值为 None 时，结束条件由生成长度决定。
-
-    num_cached_tokens: 已经写入 KV cache 的 token 数
 
     保存单个请求的token历史、结束条件和KV Cache
     """
@@ -83,46 +82,87 @@ class LLM:
             eos_token_id=self.tokenizer.eos_token_id,
         )
 
+    def _allocate_kv_cache(self, sequence: Sequence) -> torch.Tensor:
+        head_dim = self.config.head_dim or (
+            self.config.hidden_size // self.config.num_attention_heads
+        )
+        cache_shape = (
+            self.config.num_hidden_layers,
+            2,
+            sequence.num_prompt_tokens + sequence.max_tokens,
+            self.config.num_key_value_heads,
+            head_dim,
+        )
+        return self.model.lm_head.weight.new_empty(cache_shape)
+
+    @torch.inference_mode()
+    def step_batch(self, sequences: list[Sequence]) -> list[int]:
+        """ """
+        if not sequences:
+            return []
+        if any(sequence.is_finished for sequence in sequences):# 判断一个可迭代对象中是否至少有一个元素为真。
+            raise ValueError("The batch must contain only unfinished sequences.")
+        if len({id(sequence) for sequence in sequences}) != len(sequences):# 在 sequences 这个批次里，同一个 sequence 对象不能出现两次
+            raise ValueError("A sequence can appear only once in a batch.")
+
+        token_ids = []
+        positions = []
+        last_indices = []
+        input_lengths = []
+        cache_starts = []
+        kv_caches = []
+
+        for sequence in sequences:
+            start = sequence.num_cached_tokens
+            end = len(sequence.token_ids)
+            if not 0 <= start < end or (start and end - start != 1):
+                 raise ValueError("Expected a prompt or one uncached decode token.")
+
+            cache = sequence.kv_cache
+            if cache is None:
+                if start: # 0是false所以prefill阶段是会跳过这里
+                    raise ValueError("A decode sequence is missing its KV cache.")
+                cache =  self._allocate_kv_cache(sequence)
+
+            """
+            extend把右边的元素逐个加入列表,append() 把右边的对象整个作为一项加入列表。
+                比如从空列表开始，extend([11, 12, 13]) 得到 [11, 12, 13]，append([11, 12, 13]) 得到 [[11, 12, 13]]
+                每个 token 一项。一条请求本轮可能输入多个 token，所以用 extend() 把这些 ID 平铺到 token_ids 里，
+                把对应的位置平铺到 positions 里。两个列表一一对应。
+            """
+            token_ids.extend(sequence.token_ids[start:end]) 
+            positions.extend(range(start, end))
+            last_indices.append(len(token_ids) - 1) # 每条请求最后一个输入的下标-prefill和decode
+            input_lengths.append(end - start)
+            cache_starts.append(start)
+            kv_caches.append(cache) #存放开辟的缓存空间-把后续生成 token所需的 K/V 槽位一起预留出
+
+        input_tensor = torch.tensor(token_ids, dtype=torch.long, device=self.device)
+        position_tensor = torch.tensor(positions, dtype=torch.long, device=self.device)
+        last_token_indices = torch.tensor(last_indices, dtype=torch.long, device=self.device)
+        batch = Batch(tuple(input_lengths), tuple(cache_starts), tuple(kv_caches))
+        hidden_states = self.model(input_tensor, position_tensor, batch=batch) # 这一步已经把kv放入缓存中了
+        # print(f"hidden_states的维度是：", hidden_states.shape)
+        # 取出每条请求本轮最后一个输入 token 的隐藏向量。0是沿着第0维--token维度,只需要最后一个token的hidden_states就能预测下一个token
+        last_hidden_states = hidden_states.index_select(0, last_token_indices)
+        next_tokens = self.model.compute_logits(last_hidden_states).argmax(dim=-1).tolist()
+
+        # 完成整轮前向后再推进请求。刚生成的 token 留到下一轮写入缓存。
+        for sequence, cache, token_id in zip(sequences, kv_caches, next_tokens, strict=True):
+            sequence.kv_cache = cache
+            sequence.num_cached_tokens = len(sequence.token_ids)
+            sequence.token_ids.append(token_id)
+        return next_tokens
+
+    # 把传入的那条请求推进一步，生成并追加一个 token。如果请求已经结束，就返回 None
     @torch.inference_mode()
     def step(self, sequence: Sequence) -> int | None:
-        """处理尚未缓存的token,再生成一个新token"""
-
         if sequence.is_finished:
             return None
+        return self.step_batch([sequence])[0]
 
-        cache_start = sequence.num_cached_tokens
-        cache_end = len(sequence.token_ids)
-        # 首轮取整个 prompt，随后只取上轮新生成的一个 token。
-        input_ids = torch.tensor(
-            sequence.token_ids[cache_start:cache_end], dtype=torch.long, device=self.device
-        ) 
-        positions = torch.arange(cache_start, cache_end, device=self.device)
-
-        kv_cache = sequence.kv_cache
-        if kv_cache is None: # prefill阶段
-            head_dim = self.config.head_dim or ( # 每个注意力头的维度
-                self.config.hidden_size // self.config.num_attention_heads
-            )
-            capacity = sequence.num_prompt_tokens + sequence.max_tokens # 要预留多少个 token 位置。预留的槽位数
-            cache_shape = (
-                self.config.num_hidden_layers,
-                2,
-                capacity,
-                self.config.num_key_value_heads,
-                head_dim,
-            )# [28 层, 2, 8 个位置, 8 个 KV 头, 128] new_empty在显存中分配块
-            kv_cache =self.model.lm_head.weight.new_empty(cache_shape) # 按模型权重的设备和 dtype 分配一块未初始化的张量(形状是cache_shape)
-
-        hidden_states = self.model(input_ids, positions, kv_cache=kv_cache, cache_start=cache_start)
-        logits = self.model.compute_logits(hidden_states[-1])
-        next_token = logits.argmax().item()
-        sequence.token_ids.append(next_token)
-        
-        sequence.kv_cache = kv_cache # 把缓存保存到 Sequence
-        # 已缓存的位置截止到本轮的输入，刚追加的 token 会在下一轮写入。
-        sequence.num_cached_tokens = cache_end # 更新缓存大小
-        return next_token
-
+    # 单请求的便捷入口--一直没用到
+    # 直接调用 llm.generate(prompt, max_tokens=8)，它会在内部循环调用 step(sequence)，等这条请求结束后，一次返回完整的 text 和 token_ids。
     def generate(
             self, prompt: str | list[int], max_tokens: int = 32
     ) -> dict[str, str | list[int]]:

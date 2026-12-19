@@ -7,6 +7,7 @@ from nanovllm.layers.attention import Attention
 from nanovllm.layers.layernorm import RMSNorm
 from nanovllm.layers.rotary_embedding import RotaryEmbedding
 
+from nanovllm.layers.attention import Attention, Batch
 
 class Qwen3Attention(nn.Module):
 
@@ -38,9 +39,10 @@ class Qwen3Attention(nn.Module):
         self, 
         positions: torch.Tensor, 
         hidden_states: torch.Tensor,
-        *,
-        kv_cache: torch.Tensor | None = None,
-        cache_start: int = 0,
+        batch: Batch,
+        # *,
+        # kv_cache: torch.Tensor | None = None,
+        # cache_start: int = 0,
         ) -> torch.Tensor:
         query = self.q_proj(hidden_states).view(-1, self.num_heads, self.head_dim)
         key = self.k_proj(hidden_states).view(-1, self.num_kv_heads, self.head_dim)
@@ -49,7 +51,7 @@ class Qwen3Attention(nn.Module):
         query = self.q_norm(query)
         key = self.k_norm(key)
         query, key = self.rotary_emb(positions, query, key)
-        output = self.attn(query, key, value, kv_cache=kv_cache, cache_start=cache_start)
+        output = self.attn(query, key, value, batch=batch)
         return self.o_proj(output.flatten(1))
 
 
@@ -79,16 +81,13 @@ class Qwen3DecoderLayer(nn.Module):
         self, 
         positions: torch.Tensor, 
         hidden_states: torch.Tensor, 
-        *, 
-        kv_cache: torch.Tensor | None=None, 
-        cache_start: int = 0,
+        batch: Batch
+        # *, 
+        # kv_cache: torch.Tensor | None=None, 
+        # cache_start: int = 0,
     ) -> torch.Tensor:
         attention_input = self.input_layernorm(hidden_states)
-        attention_output = self.self_attn(
-            positions, attention_input, kv_cache=kv_cache, cache_start=cache_start
-        )
-        # hidden_states = hidden_states + self.self_attn(positions, attention_input)
-        hidden_states = hidden_states + attention_output
+        hidden_states = hidden_states + self.self_attn(positions, attention_input, batch)
         mlp_input = self.post_attention_layernorm(hidden_states)
         return hidden_states + self.mlp(mlp_input)
 
@@ -106,18 +105,25 @@ class Qwen3Model(nn.Module):
         input_ids: torch.Tensor, 
         positions: torch.Tensor, 
         *, 
-        kv_cache: torch.Tensor | None=None, 
+        batch: Batch | None = None,
+        kv_cache: torch.Tensor | None = None, 
         cache_start: int = 0
     ) -> torch.Tensor:
+        if batch is None:
+            batch = Batch((input_ids.numel(),), (cache_start,), (kv_cache,))
+            
         hidden_states = self.embed_tokens(input_ids)
         for layer_index, layer in enumerate(self.layers):
             """
             kv_cache       [28 层, 2, token 容量, 8 个 KV 头, 128]
             kv_cache[0]           [2, token 容量, 8 个 KV 头, 128]
             """
-            layer_cache = kv_cache[layer_index] if kv_cache is not None else None # 取出当前 Transformer 层自己的 K/V 缓存。
+            # layer_cache = kv_cache[layer_index] if kv_cache is not None else None # 取出当前 Transformer 层自己的 K/V 缓存。
+            # hidden_states = layer(
+            #     positions, hidden_states, kv_cache=layer_cache, cache_start=cache_start
+            # )
             hidden_states = layer(
-                positions, hidden_states, kv_cache=layer_cache, cache_start=cache_start
+                positions, hidden_states, batch.for_layer(layer_index) # 每层调用 batch.for_layer
             )
         return self.norm(hidden_states)
 
@@ -139,10 +145,11 @@ class Qwen3ForCausalLM(nn.Module):
         input_ids: torch.Tensor, 
         positions: torch.Tensor, 
         *, 
+        batch: Batch | None = None,
         kv_cache: torch.Tensor | None=None, 
         cache_start: int = 0
     ) -> torch.Tensor:
-        return self.model(input_ids, positions, kv_cache=kv_cache, cache_start=cache_start)
+        return self.model(input_ids, positions, batch=batch, kv_cache=kv_cache, cache_start=cache_start)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.lm_head(hidden_states)
