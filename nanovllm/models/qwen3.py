@@ -147,8 +147,8 @@ class Qwen3ForCausalLM(nn.Module):
         *, 
         batch: Batch | None = None,
         kv_cache: torch.Tensor | None=None, 
-        cache_start: int = 0
-    ) -> torch.Tensor:
+        cache_start: int = 0 # 这里能用到这两个参数纯粹是因为model中需要他们构造单请求的 Batch，其实没什么用
+    ) -> torch.Tensor: 
         return self.model(input_ids, positions, batch=batch, kv_cache=kv_cache, cache_start=cache_start)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
