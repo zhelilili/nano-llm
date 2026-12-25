@@ -39,11 +39,8 @@ class Qwen3Attention(nn.Module):
         self, 
         positions: torch.Tensor, 
         hidden_states: torch.Tensor,
-        batch: Batch,
-        # *,
-        # kv_cache: torch.Tensor | None = None,
-        # cache_start: int = 0,
-        ) -> torch.Tensor:
+        batch: Batch | None,
+    ) -> torch.Tensor:
         query = self.q_proj(hidden_states).view(-1, self.num_heads, self.head_dim)
         key = self.k_proj(hidden_states).view(-1, self.num_kv_heads, self.head_dim)
         value = self.v_proj(hidden_states).view(-1, self.num_kv_heads, self.head_dim)
@@ -82,9 +79,6 @@ class Qwen3DecoderLayer(nn.Module):
         positions: torch.Tensor, 
         hidden_states: torch.Tensor, 
         batch: Batch
-        # *, 
-        # kv_cache: torch.Tensor | None=None, 
-        # cache_start: int = 0,
     ) -> torch.Tensor:
         attention_input = self.input_layernorm(hidden_states)
         hidden_states = hidden_states + self.self_attn(positions, attention_input, batch)
@@ -106,11 +100,11 @@ class Qwen3Model(nn.Module):
         positions: torch.Tensor, 
         *, 
         batch: Batch | None = None,
-        kv_cache: torch.Tensor | None = None, 
-        cache_start: int = 0
+        # kv_cache: torch.Tensor | None = None, 
+        # cache_start: int = 0
     ) -> torch.Tensor:
-        if batch is None:
-            batch = Batch((input_ids.numel(),), (cache_start,), (kv_cache,))
+        # if batch is None:
+        #     batch = Batch((input_ids.numel(),), (cache_start,), (kv_cache,))
             
         hidden_states = self.embed_tokens(input_ids)
         for layer_index, layer in enumerate(self.layers):
@@ -118,12 +112,8 @@ class Qwen3Model(nn.Module):
             kv_cache       [28 层, 2, token 容量, 8 个 KV 头, 128]
             kv_cache[0]           [2, token 容量, 8 个 KV 头, 128]
             """
-            # layer_cache = kv_cache[layer_index] if kv_cache is not None else None # 取出当前 Transformer 层自己的 K/V 缓存。
-            # hidden_states = layer(
-            #     positions, hidden_states, kv_cache=layer_cache, cache_start=cache_start
-            # )
             hidden_states = layer(
-                positions, hidden_states, batch.for_layer(layer_index) # 每层调用 batch.for_layer
+                positions, hidden_states, batch.for_layer(layer_index) if batch is not None else None # 每层调用 batch.for_layer
             )
         return self.norm(hidden_states)
 
@@ -146,10 +136,11 @@ class Qwen3ForCausalLM(nn.Module):
         positions: torch.Tensor, 
         *, 
         batch: Batch | None = None,
-        kv_cache: torch.Tensor | None=None, 
-        cache_start: int = 0
+        # kv_cache: torch.Tensor | None=None, 
+        # cache_start: int = 0
     ) -> torch.Tensor:
-        return self.model(input_ids, positions, batch=batch, kv_cache=kv_cache, cache_start=cache_start)
+        # return self.model(input_ids, positions, batch=batch, kv_cache=kv_cache, cache_start=cache_start)
+        return self.model(input_ids, positions, batch=batch)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.lm_head(hidden_states)

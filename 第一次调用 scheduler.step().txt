@@ -1,0 +1,27 @@
+第一次调用 scheduler.step() 时：
+    self.running == {}
+    self.waiting == [(request0, sequence0), (request1, sequence1)]
+因此：
+    needed = sum(
+        self._blocks_needed(sequence)
+        for sequence in self.running.values()
+    )
+遍历的是空集合，Python 的 sum() 返回 0，所以：
+    needed == 0
+这里的 needed 只计算当前已经在运行的请求继续运行所需的新块数。等待队列中的请求会在后面的循环中单独计算：
+    new_blocks = self._blocks_needed(sequence)
+以示例参数为例：
+    block_size = 4
+    num_blocks = 3
+    max_batch_size = 2
+两个 prompt 都有 4 个 token：
+    1. running 为空，needed = 0
+    2. 空闲块有 3 个
+    3. request 0 需要 1 块，进入 running
+    4. request 1 需要 1 块，也进入 running
+    5. 剩余 1 个空闲块
+_schedule() 只负责决定哪些请求进入 running。真正分配物理块发生在后面的 step_batch()：
+    manager.reserve(sequence.block_table, len(sequence.token_ids))
+第二轮时，两个请求都已经生成了一个新 token。每个请求从 4 个 token 变成 5 个 token，都需要从 1 块扩展到 2 块。因此：
+    needed = 1 + 1
+如果空闲块只有 1 个，调度器就会从 running 队尾抢占一个请求，把它放回 waiting，优先让较早运行的请求继续生成。
